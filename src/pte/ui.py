@@ -1,7 +1,7 @@
 import math
 from PySide6.QtCore import Qt, QRectF, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QAction, QKeySequence
-from PySide6.QtWidgets import (QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QSpinBox,QCheckBox,QComboBox,QColorDialog,QFileDialog,QDialog,QDialogButtonBox,QFormLayout,QMessageBox,QScrollArea,QSplitter)
+from PySide6.QtWidgets import (QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QSpinBox,QCheckBox,QComboBox,QColorDialog,QFileDialog,QDialog,QDialogButtonBox,QFormLayout,QMessageBox,QScrollArea,QSplitter,QGridLayout)
 from .document import Document
 
 def qimage(im):
@@ -17,7 +17,7 @@ def checker(p,r,step=10):
 class Canvas(QWidget):
     changed=Signal()
     def __init__(self,window):
-        super().__init__(); self.win=window; self.last=None; self.setMouseTracking(True)
+        super().__init__(); self.win=window; self.last=None; self.start=None; self.hover=None; self.setMouseTracking(True)
     def geometry_info(self):
         d=self.win.doc; z=self.win.zoom.value(); return (max(0,(self.width()-d.width*z)/2),max(0,(self.height()-d.height*z)/2),z)
     def resize_canvas(self):
@@ -30,23 +30,43 @@ class Canvas(QWidget):
             for i in range(d.width+1): p.drawLine(int(x+i*z),int(y),int(x+i*z),int(y+d.height*z))
             for i in range(d.height+1): p.drawLine(int(x),int(y+i*z),int(x+d.width*z),int(y+i*z))
         p.setPen(QColor('#bcbcc2')); p.drawRect(r)
+        if self.hover is not None:
+            size=self.win.brush.value() if self.win.tool.currentText() not in ('Fill','Eyedropper') else 1
+            if 0<=self.hover[0]<d.width and 0<=self.hover[1]<d.height:
+                p.setPen(QPen(QColor('#ffffff'),1));
+                for a,b in d.footprint(*self.hover,size,self.win.wrap.isChecked()):
+                    p.fillRect(QRectF(x+a*z,y+b*z,z,z),QColor(255,255,255,55))
+                    p.drawRect(QRectF(x+a*z,y+b*z,z,z))
+    def leaveEvent(self,event):
+        self.hover=None; self.update()
+
     def pixel(self,event):
         x,y,z=self.geometry_info(); pos=event.position(); return math.floor((pos.x()-x)/z),math.floor((pos.y()-y)/z)
     def draw(self,a,b):
-        d=self.win.doc; c=self.win.color.getRgb() if self.win.tool.currentText()=='Pencil' else (0,0,0,0)
-        d.line(*a,*b,c,self.win.brush.value(),self.win.wrap.isChecked()); self.changed.emit()
+        d=self.win.doc; b=(max(-32,min(d.width+31,b[0])),max(-32,min(d.height+31,b[1]))); tool=self.win.tool.currentText(); c=(0,0,0,0) if tool=='Eraser' else self.win.color.getRgb()
+        if tool in ('Line','Rectangle','Ellipse'):
+            d.layers[d.active].image=d.before.copy()
+            d.shape(tool,self.start,b,c,self.win.brush.value(),self.win.wrap.isChecked())
+        else: d.line(*a,*b,c,self.win.brush.value(),self.win.wrap.isChecked())
+        self.changed.emit()
     def mousePressEvent(self,event):
         if event.button()!=Qt.MouseButton.LeftButton: return
         a=self.pixel(event); d=self.win.doc
         if not (0<=a[0]<d.width and 0<=a[1]<d.height): return
-        d.begin(); self.last=a; self.draw(a,a)
+        tool=self.win.tool.currentText()
+        if tool=='Eyedropper':
+            self.win.set_color(QColor(*d.composite().getpixel(a))); return
+        d.begin()
+        if tool=='Fill':
+            d.fill(*a,self.win.color.getRgb(),self.win.wrap.isChecked()); d.end(); self.changed.emit(); return
+        self.start=self.last=a; self.draw(a,a)
     def mouseMoveEvent(self,event):
-        a=self.pixel(event); self.win.statusBar().showMessage(f'Pixel: {a[0]}, {a[1]}')
+        a=self.pixel(event); self.hover=a; self.win.statusBar().showMessage(f'Pixel: {a[0]}, {a[1]} | Brush: {self.win.brush.value()} px'); self.update()
         if self.last is not None and event.buttons() & Qt.MouseButton.LeftButton:
-            self.draw(self.last,a); self.last=a
+            self.draw(self.last,a); self.last=(max(-32,min(self.win.doc.width+31,a[0])),max(-32,min(self.win.doc.height+31,a[1])))
     def mouseReleaseEvent(self,event):
-        if self.last is not None:
-            self.win.doc.end(); self.last=None; self.changed.emit()
+        if event.button()==Qt.MouseButton.LeftButton and self.last is not None:
+            self.draw(self.last,self.pixel(event)); self.win.doc.end(); self.last=self.start=None; self.changed.emit()
 
 class Preview(QWidget):
     def __init__(self,win): super().__init__(); self.win=win; self.setMinimumSize(180,180)
@@ -58,23 +78,44 @@ class Preview(QWidget):
 
 class MainWindow(QMainWindow):
     def __init__(self):
-        super().__init__(); self.doc=Document(); self.color=QColor('#ad6244'); self.resize(1100,740); self.setWindowTitle('Procedural Texture Editor — v0.1')
+        super().__init__(); self.doc=Document(); self.color=QColor('#ad6244'); self.resize(1100,740); self.setWindowTitle('Procedural Texture Editor — v0.2')
         root=QWidget(); self.setCentralWidget(root); layout=QHBoxLayout(root); split=QSplitter(); layout.addWidget(split)
         left=QWidget(); lv=QVBoxLayout(left); toolbar=QHBoxLayout(); lv.addLayout(toolbar)
-        self.tool=QComboBox(); self.tool.addItems(['Pencil','Eraser']); toolbar.addWidget(self.tool)
+        self.tool=QComboBox(); self.tool.addItems(['Pencil','Eraser','Fill','Eyedropper','Line','Rectangle','Ellipse']); toolbar.addWidget(self.tool)
         self.color_btn=QPushButton('Color'); self.color_btn.clicked.connect(self.pick); toolbar.addWidget(self.color_btn); self.update_color()
-        self.brush=QSpinBox(); self.brush.setRange(1,32); toolbar.addWidget(QLabel('Brush')); toolbar.addWidget(self.brush)
+        self.brush=QSpinBox(); self.brush.setRange(1,32); self.brush.setSuffix(" px"); toolbar.addWidget(QLabel('Brush')); toolbar.addWidget(self.brush)
         self.zoom=QSpinBox(); self.zoom.setRange(1,40); self.zoom.setValue(16); toolbar.addWidget(QLabel('Zoom')); toolbar.addWidget(self.zoom)
         self.grid=QCheckBox('Grid'); self.grid.setChecked(True); toolbar.addWidget(self.grid); self.wrap=QCheckBox('Wrap X/Y'); self.wrap.setChecked(True); toolbar.addWidget(self.wrap)
         scroll=QScrollArea(); scroll.setWidgetResizable(True); self.canvas=Canvas(self); scroll.setWidget(self.canvas); lv.addWidget(scroll); split.addWidget(left)
-        right=QWidget(); rv=QVBoxLayout(right); rv.addWidget(QLabel('TILE PREVIEW')); self.repeat=QComboBox(); self.repeat.addItems(['2','3','5','9']); self.repeat.setCurrentText('3'); rv.addWidget(self.repeat); self.preview=Preview(self); rv.addWidget(self.preview,1); self.info=QLabel(); rv.addWidget(self.info); split.addWidget(right); split.setSizes([760,300])
-        self.canvas.changed.connect(self.refresh); self.zoom.valueChanged.connect(self.canvas.resize_canvas); self.grid.toggled.connect(self.canvas.update); self.repeat.currentTextChanged.connect(self.preview.update)
+        right=QWidget(); rv=QVBoxLayout(right); rv.addWidget(QLabel('TILE PREVIEW')); self.repeat=QComboBox(); self.repeat.addItems(['2','3','5','9']); self.repeat.setCurrentText('3'); rv.addWidget(self.repeat); self.preview=Preview(self); rv.addWidget(self.preview,1); self.info=QLabel(); rv.addWidget(self.info)
+        rv.addWidget(QLabel('COLOR PALETTE'))
+        self.palettes={'Mars':['#301c20','#522b25','#763a2c','#99503a','#ba6947','#d48d60','#e5b486','#f0d5ac'], 'Stone':['#22252a','#3d4147','#555a60','#73797d','#909598','#b0b5b8','#d0d3d4','#eeeeee'], 'Classic':['#000000','#ffffff','#ff0000','#00aa00','#0000ff','#ffff00','#00ffff','#ff00ff'], 'Custom':[]}
+        self.palette_select=QComboBox(); self.palette_select.addItems(self.palettes); rv.addWidget(self.palette_select)
+        self.swatches=QGridLayout(); rv.addLayout(self.swatches)
+        add=QPushButton('Add current color to Custom'); add.clicked.connect(self.add_color); rv.addWidget(add)
+        self.palette_select.currentTextChanged.connect(self.show_palette); self.show_palette()
+        split.addWidget(right); split.setSizes([760,300])
+        self.brush.valueChanged.connect(self.canvas.update); self.wrap.toggled.connect(self.canvas.update); self.tool.currentTextChanged.connect(self.canvas.update); self.canvas.changed.connect(self.refresh); self.zoom.valueChanged.connect(self.canvas.resize_canvas); self.grid.toggled.connect(self.canvas.update); self.repeat.currentTextChanged.connect(self.preview.update)
         file=self.menuBar().addMenu('File'); edit=self.menuBar().addMenu('Edit'); self.action(file,'New', 'Ctrl+N',self.new); self.action(file,'Import PNG','Ctrl+O',self.load); self.action(file,'Export PNG','Ctrl+Shift+S',self.save); self.action(edit,'Undo','Ctrl+Z',self.undo); self.action(edit,'Redo','Ctrl+Y',self.redo); self.action(edit,'Clear',None,self.clear)
         self.canvas.resize_canvas(); self.refresh()
     def action(self,menu,name,shortcut,fn):
         a=QAction(name,self); a.triggered.connect(fn); menu.addAction(a)
         if shortcut: a.setShortcut(QKeySequence(shortcut))
-    def update_color(self): self.color_btn.setStyleSheet(f'background:{self.color.name()}; color:white; padding:5px;')
+    def update_color(self):
+        self.color_btn.setText(self.color.name().upper())
+        fg='black' if self.color.lightness()>140 else 'white'
+        self.color_btn.setStyleSheet(f'background:{self.color.name()}; color:{fg}; padding:5px;')
+    def set_color(self,c): self.color=c; self.update_color()
+    def show_palette(self):
+        while self.swatches.count():
+            item=self.swatches.takeAt(0); item.widget().deleteLater()
+        for i,c in enumerate(self.palettes[self.palette_select.currentText()]):
+            b=QPushButton(); b.setFixedSize(30,28); b.setToolTip(c); b.setStyleSheet(f'background:{c}; border:1px solid #777;'); b.clicked.connect(lambda checked=False,c=c:self.set_color(QColor(c))); self.swatches.addWidget(b,i//6,i%6)
+    def add_color(self):
+        c=self.color.name()
+        if c not in self.palettes['Custom']: self.palettes['Custom'].append(c)
+        self.palette_select.setCurrentText('Custom'); self.show_palette()
+
     def pick(self):
         c=QColorDialog.getColor(self.color,self)
         if c.isValid(): self.color=c; self.update_color()

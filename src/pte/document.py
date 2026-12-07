@@ -45,6 +45,32 @@ class Document:
             e=2*err
             if e>=dy: err+=dy; x0+=sx
             if e<=dx: err+=dx; y0+=sy
+    def footprint(self,x,y,size=1,wrap=True):
+        return {(a%self.width,b%self.height) if wrap else (a,b)
+                for a in range(x-size//2,x+size-size//2)
+                for b in range(y-size//2,y+size-size//2)
+                if wrap or (0<=a<self.width and 0<=b<self.height)}
+    def fill(self,x,y,color,wrap=True):
+        target=self.image.getpixel((x,y))
+        if target==color: return
+        queue=[(x,y)]; self.image.putpixel((x,y),color)
+        while queue:
+            a,b=queue.pop()
+            for u,v in ((a-1,b),(a+1,b),(a,b-1),(a,b+1)):
+                if wrap: u,v=u%self.width,v%self.height
+                if 0<=u<self.width and 0<=v<self.height and self.image.getpixel((u,v))==target:
+                    self.image.putpixel((u,v),color); queue.append((u,v))
+    def shape(self,kind,a,b,color,size=1,wrap=True):
+        if kind=='Line': self.line(*a,*b,color,size,wrap); return
+        from PIL import ImageDraw
+        x0,x1=sorted((a[0],b[0])); y0,y1=sorted((a[1],b[1]))
+        mask=Image.new('1',(x1-x0+1,y1-y0+1)); draw=ImageDraw.Draw(mask)
+        box=(0,0,mask.width-1,mask.height-1)
+        if kind=='Rectangle': draw.rectangle(box,outline=1)
+        else: draw.ellipse(box,outline=1)
+        for y in range(mask.height):
+            for x in range(mask.width):
+                if mask.getpixel((x,y)): self.dab(x+x0,y+y0,color,size,wrap)
     def composite(self):
         out=Image.new('RGBA',(self.width,self.height))
         for layer in self.layers:
