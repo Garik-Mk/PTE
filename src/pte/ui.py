@@ -4,9 +4,12 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPen, QAction, QKeySequence
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QSpinBox, QCheckBox, QComboBox,
     QColorDialog, QFileDialog, QDialog, QDialogButtonBox, QFormLayout, QMessageBox, QScrollArea, QSplitter,
-    QGridLayout, QDockWidget, QListWidget, QListWidgetItem, QLineEdit, QInputDialog
+    QGridLayout, QDockWidget, QListWidget, QListWidgetItem, QLineEdit, QInputDialog,
+    QTabWidget, QToolButton, QButtonGroup, QMenu, QSizePolicy
 )
 from .document import Document, BLEND_MODES
+from .rotation import rotated_tiles, tile_turns
+from .widgets import menu_button, tool_icon
 
 
 def qimage(im):
@@ -83,7 +86,7 @@ class Canvas(QWidget):
         c = (0, 0, 0, 0) if tool == 'Eraser' else self.win.color.getRgb()
         try:
             if tool in ('Line', 'Rectangle', 'Ellipse'):
-                d.layer.image = self.shape_base.copy()
+                d.image.paste(self.shape_base)
                 d.shape(tool, self.start, b, c, self.win.brush.value(), self.win.wrap.isChecked())
             else:
                 d.line(*a, *b, c, self.win.brush.value(), self.win.wrap.isChecked())
@@ -100,7 +103,7 @@ class Canvas(QWidget):
             return
         tool = self.win.tool.currentText()
         if tool == 'Eyedropper':
-            self.win.set_color(QColor(*d.composite().getpixel(a)))
+            self.win.set_color(QColor(*([d.image.getpixel(a)]*3+[255] if d.mask_edit and d.layer.mask is not None else d.composite().getpixel(a))))
             return
         if d.layer.locked:
             self.win.statusBar().showMessage('Active layer is locked', 4000)
@@ -113,7 +116,7 @@ class Canvas(QWidget):
                 self.win.statusBar().showMessage(str(e), 4000)
             d.end(); self.changed.emit(); return
         self.start = self.last = a
-        self.shape_base = d.layer.image.copy()
+        self.shape_base = d.image.copy()
         self.draw(a, a)
 
     def mouseMoveEvent(self, event):
@@ -142,41 +145,55 @@ class Preview(QWidget):
         d = self.win.doc; n = int(self.win.repeat.currentText())
         scale = min(self.width()/(d.width*n), self.height()/(d.height*n))
         w, h = d.width*scale, d.height*scale; x, y = (self.width()-w*n)/2, (self.height()-h*n)/2
-        checker(p, QRectF(x, y, w*n, h*n)); im = qimage(d.composite())
+        checker(p, QRectF(x, y, w*n, h*n)); image = d.composite()
+        rotated = self.win.random_rotation.isChecked() and d.width == d.height
+        images = [qimage(im) for im in (rotated_tiles(image) if rotated else (image,))]
+        turns = tile_turns(n) if rotated else [0]*(n*n)
         for j in range(n):
             for i in range(n):
-                p.drawImage(QRectF(x+i*w, y+j*h, w, h), im)
+                p.drawImage(QRectF(x+i*w, y+j*h, w, h), images[turns[j*n+i]])
 
 
-class LayersDock(QDockWidget):
+class LayersDock(QWidget):
     def __init__(self, win):
-        super().__init__('Layers', win)
+        super().__init__(win)
         self.win = win
-        widget = QWidget(); self.setWidget(widget); layout = QVBoxLayout(widget)
+        widget = self; layout = QVBoxLayout(self)
         self.list = QListWidget(); layout.addWidget(self.list, 1)
-        row1 = QHBoxLayout(); layout.addLayout(row1)
-        for text, fn in [('+ Raster', self.add_raster), ('+ Solid', self.add_solid), ('+ Noise', self.add_noise)]:
-            b = QPushButton(text); b.clicked.connect(fn); row1.addWidget(b)
-        row2 = QHBoxLayout(); layout.addLayout(row2)
-        for text, fn in [('Dup', self.duplicate), ('Delete', self.delete), ('Up', lambda: self.move(1)), ('Down', lambda: self.move(-1))]:
-            b = QPushButton(text); b.clicked.connect(fn); row2.addWidget(b)
-        row3 = QHBoxLayout(); layout.addLayout(row3)
-        for text, fn in [('Merge ↓', self.merge), ('Rasterize', self.rasterize)]:
-            b = QPushButton(text); b.clicked.connect(fn); row3.addWidget(b)
-        self.name = QLineEdit(); layout.addWidget(QLabel('Layer name')); layout.addWidget(self.name)
-        self.visible = QCheckBox('Visible'); self.locked = QCheckBox('Locked')
-        visrow = QHBoxLayout(); visrow.addWidget(self.visible); visrow.addWidget(self.locked); layout.addLayout(visrow)
-        self.opacity = QSpinBox(); self.opacity.setRange(0,255); self.opacity.setSuffix(' / 255')
-        layout.addWidget(QLabel('Opacity')); layout.addWidget(self.opacity)
-        self.blend = QComboBox(); self.blend.addItems(BLEND_MODES)
-        layout.addWidget(QLabel('Blend mode')); layout.addWidget(self.blend)
-        self.kind = QLabel('-'); layout.addWidget(self.kind)
+        self.list.setMinimumHeight(100)
+        actions = QHBoxLayout(); layout.addLayout(actions)
+        actions.addWidget(menu_button(widget,'+ Layer', [('Raster layer',self.add_raster),('Solid color',self.add_solid),('Procedural noise…',self.add_noise)]))
+        self.layer_ops = [('Duplicate',self.duplicate),('Move up',lambda: self.move(1)),('Move down',lambda: self.move(-1)),None,('Merge down',self.merge),('Rasterize',self.rasterize),('Delete layer',self.delete)]
+        actions.addWidget(menu_button(widget,'Layer actions', self.layer_ops)); actions.addStretch()
+        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self.layer_context)
+        form=QFormLayout(); layout.addLayout(form)
+        self.name=QLineEdit(); form.addRow('Name',self.name)
+        self.blend=QComboBox(); self.blend.addItems(BLEND_MODES); form.addRow('Blend',self.blend)
+        self.opacity=QSpinBox(); self.opacity.setRange(0,255); self.opacity.setSuffix(' / 255'); form.addRow('Opacity',self.opacity)
+        self.visible=QCheckBox('Visible'); self.locked=QCheckBox('Locked')
+        visrow=QHBoxLayout(); visrow.addWidget(self.visible); visrow.addWidget(self.locked); layout.addLayout(visrow)
+        self.kind=QLabel('-'); self.kind.setProperty('muted',True); layout.addWidget(self.kind)
+        self.edit_noise=QPushButton('Edit noise settings…'); layout.addWidget(self.edit_noise); self.edit_noise.clicked.connect(lambda: self.win.noise(True))
+        self.mask_mode=QCheckBox('Paint mask'); self.mask_mode.setToolTip('Black hides; white reveals.'); layout.addWidget(self.mask_mode); self.mask_mode.toggled.connect(self.toggle_mask)
+        layout.addWidget(menu_button(widget,'Mask actions',[('Add white mask',self.add_mask),('Invert mask',self.invert_mask),('Remove mask',self.remove_mask)]))
+
         self.list.currentRowChanged.connect(self.select_row)
         self.name.editingFinished.connect(self.apply_props)
         self.visible.toggled.connect(self.apply_props)
         self.locked.toggled.connect(self.apply_props)
         self.opacity.valueChanged.connect(self.apply_props)
         self.blend.currentTextChanged.connect(self.apply_props)
+
+    def layer_context(self, point):
+        item=self.list.itemAt(point)
+        if item is None: return
+        self.list.setCurrentItem(item)
+        menu=QMenu(self)
+        for entry in self.layer_ops:
+            if entry is None: menu.addSeparator(); continue
+            name,fn=entry; menu.addAction(name,fn)
+        menu.exec(self.list.viewport().mapToGlobal(point))
 
     def _display_row_to_index(self, row):
         return len(self.win.doc.layers) - 1 - row
@@ -210,24 +227,47 @@ class LayersDock(QDockWidget):
         self.locked.blockSignals(True); self.locked.setChecked(layer.locked); self.locked.blockSignals(False)
         self.opacity.blockSignals(True); self.opacity.setValue(layer.opacity); self.opacity.blockSignals(False)
         self.blend.blockSignals(True); self.blend.setCurrentText(layer.blend_mode); self.blend.blockSignals(False)
-        self.kind.setText(f'Kind: {layer.kind}')
+        self.kind.setText(f'Kind: {layer.kind}' + (' | mask' if layer.mask is not None else ''))
+        self.edit_noise.setVisible(layer.kind=='noise'); self.edit_noise.setEnabled(not layer.locked)
+        self.mask_mode.blockSignals(True); self.mask_mode.setVisible(layer.mask is not None); self.mask_mode.setEnabled(layer.mask is not None and not layer.locked); self.mask_mode.setChecked(self.win.doc.mask_edit and layer.mask is not None); self.mask_mode.blockSignals(False)
+
 
     def select_row(self, row):
         if row < 0:
             return
+        self.win.doc.mask_edit = False
         self.win.doc.active = self._display_row_to_index(row)
         self.win.refresh()
 
     def apply_props(self, *args):
         if not self.win.doc.layers:
             return
+        self.win.doc.begin()
         self.win.doc.layer.name = self.name.text() or self.win.doc.layer.name
         self.win.doc.set_layer_visible(self.visible.isChecked())
         self.win.doc.set_layer_locked(self.locked.isChecked())
         self.win.doc.set_layer_opacity(self.opacity.value())
         self.win.doc.set_layer_blend(self.blend.currentText())
+        self.win.doc.end()
         self.win.refresh()
 
+    def toggle_mask(self, enabled):
+        self.win.doc.mask_edit = enabled and self.win.doc.layer.mask is not None
+        self.win.refresh()
+    def add_mask(self):
+        from PIL import Image
+        d=self.win.doc
+        if d.layer.locked or d.layer.mask is not None: return
+        d.begin(); d.layer.mask=Image.new('L',(d.width,d.height),255); d.mask_edit=True; d.end(); self.win.refresh()
+    def remove_mask(self):
+        d=self.win.doc
+        if d.layer.locked: return
+        d.begin(); d.layer.mask=None; d.mask_edit=False; d.end(); self.win.refresh()
+    def invert_mask(self):
+        from PIL import ImageChops
+        d=self.win.doc
+        if d.layer.locked or d.layer.mask is None: return
+        d.begin(); d.layer.mask=ImageChops.invert(d.layer.mask); d.end(); self.win.refresh()
     def add_raster(self):
         self.win.doc.begin(); self.win.doc.add_layer(); self.win.doc.end(); self.win.refresh()
     def add_solid(self):
@@ -252,52 +292,82 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.doc = Document(); self.color = QColor('#ad6244'); self.current_project_file = None
-        self.resize(1320, 760); self.setWindowTitle('Procedural Texture Editor — v0.5.1')
-        root = QWidget(); self.setCentralWidget(root); layout = QHBoxLayout(root); split = QSplitter(); layout.addWidget(split)
-        left = QWidget(); lv = QVBoxLayout(left); toolbar = QHBoxLayout(); lv.addLayout(toolbar)
-        self.tool = QComboBox(); self.tool.addItems(['Pencil', 'Eraser', 'Fill', 'Eyedropper', 'Line', 'Rectangle', 'Ellipse']); toolbar.addWidget(self.tool)
-        self.color_btn = QPushButton('Color'); self.color_btn.clicked.connect(self.pick); toolbar.addWidget(self.color_btn); self.update_color()
-        self.alpha = QSpinBox(); self.alpha.setRange(0, 255); self.alpha.setValue(255); self.alpha.valueChanged.connect(self.change_alpha); toolbar.addWidget(QLabel('Alpha')); toolbar.addWidget(self.alpha)
-        self.brush = QSpinBox(); self.brush.setRange(1, 32); self.brush.setSuffix(' px'); toolbar.addWidget(QLabel('Brush')); toolbar.addWidget(self.brush)
-        self.zoom = QSpinBox(); self.zoom.setRange(1, 40); self.zoom.setValue(16); toolbar.addWidget(QLabel('Zoom')); toolbar.addWidget(self.zoom)
-        self.grid = QCheckBox('Grid'); self.grid.setChecked(True); toolbar.addWidget(self.grid)
-        self.wrap = QCheckBox('Wrap X/Y'); self.wrap.setChecked(True); toolbar.addWidget(self.wrap)
-        scroll = QScrollArea(); scroll.setWidgetResizable(True); self.canvas = Canvas(self); scroll.setWidget(self.canvas); lv.addWidget(scroll); split.addWidget(left)
-        right = QWidget(); rv = QVBoxLayout(right); rv.addWidget(QLabel('TILE PREVIEW')); self.repeat = QComboBox(); self.repeat.addItems(['2','3','5','9']); self.repeat.setCurrentText('3'); rv.addWidget(self.repeat); self.preview = Preview(self); rv.addWidget(self.preview, 1)
-        self.info = QLabel(); rv.addWidget(self.info)
-        noise = QPushButton('Generate seamless noise…'); noise.clicked.connect(self.noise); rv.addWidget(noise)
-        rv.addWidget(QLabel('COLOR PALETTE'))
-        self.palettes = {'Mars':['#301c20','#522b25','#763a2c','#99503a','#ba6947','#d48d60','#e5b486','#f0d5ac'], 'Stone':['#22252a','#3d4147','#555a60','#73797d','#909598','#b0b5b8','#d0d3d4','#eeeeee'], 'Classic':['#000000','#ffffff','#ff0000','#00aa00','#0000ff','#ffff00','#00ffff','#ff00ff'], 'Custom':[]}
-        self.palette_select = QComboBox(); self.palette_select.addItems(self.palettes); rv.addWidget(self.palette_select)
-        self.swatches = QGridLayout(); rv.addLayout(self.swatches)
-        add = QPushButton('Add current color to Custom'); add.clicked.connect(self.add_color); rv.addWidget(add)
+        self.resize(1440, 850); self.setWindowTitle('Procedural Texture Editor — v0.7.2')
+        root=QWidget(); self.setCentralWidget(root); layout=QVBoxLayout(root); layout.setContentsMargins(8,6,8,6)
+        layout.setSpacing(6)
+        top=QHBoxLayout(); layout.addLayout(top)
+        self.mode_group=QButtonGroup(self); self.mode_group.setExclusive(True)
+        for mode in ('Split','3D','2D'):
+            b=QPushButton(mode); b.setCheckable(True); self.mode_group.addButton(b); top.addWidget(b)
+            b.setChecked(mode=='Split'); b.clicked.connect(lambda checked=False,m=mode:self.set_workspace_mode(m))
+        top.addStretch()
+        self.info=QLabel(); self.info.setProperty('muted',True); top.addWidget(self.info)
+        body=QHBoxLayout(); body.setSpacing(6); layout.addLayout(body,1)
+        self.tool_rail=QWidget(); body.addWidget(self.tool_rail); rail=QVBoxLayout(self.tool_rail); rail.setContentsMargins(0,0,0,0); rail.setSpacing(5)
+        self.tool=QComboBox(self); self.tool.addItems(['Pencil','Eraser','Fill','Eyedropper','Line','Rectangle','Ellipse']); self.tool.hide()
+        self.tool_buttons=QButtonGroup(self); self.tool_buttons.setExclusive(True)
+        for index,(name,key) in enumerate(zip(['Pencil','Eraser','Fill','Eyedropper','Line','Rectangle','Ellipse'],['B','E','G','I','L','R','O'])):
+            b=QToolButton(); b.setIcon(tool_icon(name)); b.setIconSize(QSize(25,25)); b.setFixedSize(42,42); b.setCheckable(True); b.setToolTip(f'{name} ({key})'); b.setAccessibleName(name)
+            self.tool_buttons.addButton(b,index); rail.addWidget(b); b.setChecked(index==0)
+            b.clicked.connect(lambda checked=False,i=index:self.tool.setCurrentIndex(i))
+            action=QAction(name,self); action.setShortcut(QKeySequence(key)); action.triggered.connect(lambda checked=False,i=index:self.tool.setCurrentIndex(i)); self.addAction(action)
+        self.tool.currentIndexChanged.connect(lambda i:self.tool_buttons.button(i).setChecked(True))
+        rail.addStretch()
+        self.workspace=QSplitter(Qt.Orientation.Horizontal); body.addWidget(self.workspace,1); self.workspace.setChildrenCollapsible(False)
+        self.editor=QWidget(); ev=QVBoxLayout(self.editor); ev.setContentsMargins(0,0,0,0); ev.setSpacing(6)
+        self.editor_title=QLabel('2D · Texture'); ev.addWidget(self.editor_title)
+        toolbar=QHBoxLayout(); ev.addLayout(toolbar); toolbar.setSpacing(5)
+        self.tool_name=QLabel('Pencil'); toolbar.addWidget(self.tool_name); self.tool.currentTextChanged.connect(self.tool_name.setText)
+        self.color_btn=QPushButton('Color'); self.color_btn.clicked.connect(self.pick); toolbar.addWidget(self.color_btn); self.update_color(); toolbar.addStretch()
+        brushbar=QHBoxLayout(); ev.addLayout(brushbar); brushbar.setSpacing(5)
+        self.alpha=QSpinBox(); self.alpha.setRange(0,255); self.alpha.setValue(255); self.alpha.setToolTip('Brush alpha (0–255)'); self.alpha.valueChanged.connect(self.change_alpha); brushbar.addWidget(QLabel('Alpha')); brushbar.addWidget(self.alpha)
+        self.brush=QSpinBox(); self.brush.setRange(1,32); self.brush.setSuffix(' px'); self.brush.setToolTip('Brush size'); brushbar.addWidget(QLabel('Size')); brushbar.addWidget(self.brush); brushbar.addStretch()
+        scroll=QScrollArea(); scroll.setWidgetResizable(True); self.canvas=Canvas(self); scroll.setWidget(self.canvas); ev.addWidget(scroll,1)
+        bottom=QHBoxLayout(); ev.addLayout(bottom)
+        self.zoom=QSpinBox(); self.zoom.setRange(1,40); self.zoom.setValue(8); self.zoom.setSuffix('×'); bottom.addWidget(QLabel('Zoom')); bottom.addWidget(self.zoom)
+        self.grid=QCheckBox('Grid'); self.grid.setChecked(True); bottom.addWidget(self.grid)
+        self.wrap=QCheckBox('Seamless'); self.wrap.setChecked(True); self.wrap.setToolTip('Wrap brush strokes across opposite edges'); bottom.addWidget(self.wrap); bottom.addStretch()
+        self.workspace.addWidget(self.editor)
+        self.palettes={'Mars':['#301c20','#522b25','#763a2c','#99503a','#ba6947','#d48d60','#e5b486','#f0d5ac'], 'Stone':['#22252a','#3d4147','#555a60','#73797d','#909598','#b0b5b8','#d0d3d4','#eeeeee'], 'Classic':['#000000','#ffffff','#ff0000','#00aa00','#0000ff','#ffff00','#00ffff','#ff00ff'], 'Custom':[]}
+        self.inspector=QDockWidget('Texture properties',self); tabs=QTabWidget(); self.inspector.setWidget(tabs)
+        self.layers_dock=LayersDock(self); tabs.addTab(self.layers_dock,'Layers')
+        colors=QWidget(); cv=QVBoxLayout(colors); self.palette_select=QComboBox(); self.palette_select.addItems(self.palettes); cv.addWidget(self.palette_select)
+        palette_scroll=QScrollArea(); palette_scroll.setWidgetResizable(True); swatch_widget=QWidget(); self.swatches=QGridLayout(swatch_widget); self.swatches.setAlignment(Qt.AlignmentFlag.AlignTop|Qt.AlignmentFlag.AlignLeft); palette_scroll.setWidget(swatch_widget); cv.addWidget(palette_scroll,1)
+        add=QPushButton('Add active color'); add.clicked.connect(self.add_color); cv.addWidget(add); tabs.addTab(colors,'Colors')
+        preview_page=QWidget(); pv=QVBoxLayout(preview_page); self.repeat=QComboBox(); self.repeat.addItems(['2','3','5','9']); self.repeat.setCurrentText('3'); pv.addWidget(QLabel('Repeat tiles')); pv.addWidget(self.repeat); self.random_rotation=QCheckBox('Random 90° rotations'); self.random_rotation.setToolTip('Preview independently rotated tiles; does not modify textures'); pv.addWidget(self.random_rotation); self.rotation_safe=QCheckBox('Match edges for 90° rotations'); self.rotation_safe.setToolTip('Link edge pixels and equalize the outer pixel ring of the final texture. Square textures only.'); pv.addWidget(self.rotation_safe); self.preview=Preview(self); pv.addWidget(self.preview,1); tabs.addTab(preview_page,'Tile')
         self.palette_select.currentTextChanged.connect(self.show_palette); self.show_palette()
-        split.addWidget(right); split.setSizes([820, 300])
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea,self.inspector)
         self.brush.valueChanged.connect(self.canvas.update); self.wrap.toggled.connect(self.canvas.update); self.tool.currentTextChanged.connect(self.canvas.update)
-        self.canvas.changed.connect(self.refresh); self.zoom.valueChanged.connect(self.canvas.resize_canvas); self.grid.toggled.connect(self.canvas.update); self.repeat.currentTextChanged.connect(self.preview.update)
-
-        file = self.menuBar().addMenu('File'); edit = self.menuBar().addMenu('Edit')
-        self.action(file, 'New', 'Ctrl+N', self.new)
-        self.action(file, 'Open project…', 'Ctrl+Alt+O', self.open_project)
-        self.action(file, 'Save project', 'Ctrl+Alt+S', self.save_project)
-        self.action(file, 'Save project as…', 'Ctrl+Alt+Shift+S', self.save_project_as)
-        self.action(file, 'Import PNG', 'Ctrl+O', self.load)
-        self.action(file, 'Export PNG', 'Ctrl+Shift+S', self.save)
-        self.action(edit, 'Undo', 'Ctrl+Z', self.undo); self.action(edit, 'Redo', 'Ctrl+Y', self.redo); self.action(edit, 'Clear active layer', None, self.clear)
-
+        self.canvas.changed.connect(self.refresh); self.zoom.valueChanged.connect(self.canvas.resize_canvas); self.grid.toggled.connect(self.canvas.update); self.repeat.currentTextChanged.connect(self.preview.update); self.random_rotation.toggled.connect(self.preview.update); self.rotation_safe.toggled.connect(self.change_rotation_safe)
         from .mod_browser import ModBrowser
-        self.mod_browser = ModBrowser(self); self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.mod_browser)
-        self.action(file, 'Save to mod', 'Ctrl+S', self.mod_browser.save)
-        self.layers_dock = LayersDock(self); self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.layers_dock)
-        view = self.menuBar().addMenu('View'); view.addAction(self.mod_browser.toggleViewAction()); view.addAction(self.layers_dock.toggleViewAction())
+        self.mod_browser=ModBrowser(self); self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea,self.mod_browser)
+        from .scene_ui import ScenePanel
+        self.scene_panel=ScenePanel(self); self.workspace.insertWidget(0,self.scene_panel); self.workspace.setSizes([470,470])
+        save_button=QPushButton('Save texture'); save_button.setToolTip('Export active texture to mod (Ctrl+S)'); save_button.clicked.connect(self.mod_browser.save); top.addWidget(save_button)
+        top.addWidget(menu_button(root,'Save…',[('Save 3D scene…',self.scene_panel.save_scene),('Save layered texture (.pte)',self.save_project),('Export PNG…',self.save)]))
+        self.resizeDocks([self.mod_browser,self.inspector],[235,285],Qt.Orientation.Horizontal)
+        file=self.menuBar().addMenu('File'); edit=self.menuBar().addMenu('Edit'); scene=self.menuBar().addMenu('Scene'); view=self.menuBar().addMenu('View')
+        self.action(file,'New texture / workspace','Ctrl+N',self.new)
+        self.action(file,'Open scene…','Ctrl+Shift+O',self.scene_panel.open_scene); self.action(file,'Save scene…','Ctrl+Shift+Alt+S',self.scene_panel.save_scene); file.addSeparator()
+        self.action(file,'Open texture project…','Ctrl+Alt+O',self.open_project); self.action(file,'Save texture project','Ctrl+Alt+S',self.save_project); self.action(file,'Save texture project as…',None,self.save_project_as); file.addSeparator()
+        self.action(file,'Import PNG','Ctrl+O',self.load); self.action(file,'Export PNG','Ctrl+Shift+S',self.save); self.action(file,'Save texture to mod','Ctrl+S',self.mod_browser.save)
+        self.action(edit,'Undo','Ctrl+Z',self.undo); self.action(edit,'Redo','Ctrl+Y',self.redo); self.action(edit,'Clear active layer',None,self.clear); self.action(edit,'Generate noise…',None,self.noise)
+        for title,fn in [('Add empty block',self.scene_panel.add_blank),('Add linked block',self.scene_panel.add_copy),('Add mod texture…',lambda:self.scene_panel.choose_mod(False)),('Import vanilla texture…',self.scene_panel.vanilla),('Import reference PNG…',self.scene_panel.png),('Remove selected block',self.scene_panel.remove),('Reset camera',self.scene_panel.reset_camera)]: self.action(scene,title,None,fn)
+        view.addAction(self.mod_browser.toggleViewAction()); view.addAction(self.inspector.toggleViewAction())
+        for mode,shortcut in [('Split','Ctrl+1'),('2D','Ctrl+2'),('3D','Ctrl+3')]: self.action(view,mode+' workspace',shortcut,lambda m=mode:self.set_workspace_mode(m))
         self.canvas.resize_canvas(); self.refresh()
 
+    def set_workspace_mode(self, mode):
+        self.scene_panel.setVisible(mode!='2D'); self.editor.setVisible(mode!='3D'); self.tool_rail.setVisible(mode!='3D')
+        for b in self.mode_group.buttons(): b.setChecked(b.text()==mode)
+        if mode=='Split': self.workspace.setSizes([max(1,self.workspace.width()//2)]*2)
+
     def action(self, menu, name, shortcut, fn):
-        a = QAction(name, self); a.triggered.connect(fn); menu.addAction(a)
+        a = QAction(name, self); a.triggered.connect(lambda checked=False: fn()); menu.addAction(a)
         if shortcut: a.setShortcut(QKeySequence(shortcut))
 
     def update_color(self):
-        self.color_btn.setText(f'{self.color.name().upper()} / A={self.color.alpha()}')
+        self.color_btn.setText(self.color.name().upper()); self.color_btn.setToolTip(f'Choose RGBA color · alpha {self.color.alpha()}')
         fg = 'black' if self.color.lightness() > 140 else 'white'
         self.color_btn.setStyleSheet(f'background:rgba({self.color.red()},{self.color.green()},{self.color.blue()},{self.color.alpha()}); color:{fg}; padding:5px;')
 
@@ -307,9 +377,9 @@ class MainWindow(QMainWindow):
     def change_alpha(self, value):
         self.color.setAlpha(value); self.update_color()
 
-    def noise(self):
+    def noise(self, edit=False):
         from .noise_dialog import NoiseDialog
-        NoiseDialog(self).exec()
+        NoiseDialog(self, edit).exec()
 
     def show_palette(self):
         while self.swatches.count():
@@ -331,13 +401,23 @@ class MainWindow(QMainWindow):
         c = QColorDialog.getColor(self.color, self, 'Choose RGBA color', QColorDialog.ColorDialogOption.ShowAlphaChannel)
         if c.isValid(): self.set_color(c)
 
+    def change_rotation_safe(self, checked):
+        d=self.doc
+        if d.width != d.height: return
+        d.begin(); d.set_rotation_safe(checked); d.end()
+        if checked: self.random_rotation.setChecked(True)
+        self.refresh()
+
     def refresh(self):
-        self.canvas.update(); self.preview.update(); self.canvas.resize_canvas(); self.layers_dock.refresh()
+        self.rotation_safe.blockSignals(True); self.rotation_safe.setChecked(self.doc.rotation_safe); self.rotation_safe.setEnabled(self.doc.width==self.doc.height); self.rotation_safe.blockSignals(False)
+        self.random_rotation.setEnabled(self.doc.width==self.doc.height)
+        self.canvas.update(); self.preview.update(); self.canvas.resize_canvas(); self.layers_dock.refresh();
+        if hasattr(self, 'scene_panel'): self.scene_panel.sync()
         layer = self.doc.layer
-        self.info.setText(f'{self.doc.width} × {self.doc.height} px | RGBA | Layers: {len(self.doc.layers)} | Active: {layer.name} ({layer.kind})')
+        self.info.setText(f'{self.doc.width} × {self.doc.height} px · RGBA · {len(self.doc.layers)} layers'); self.editor_title.setText('2D · '+layer.name+(' · Mask' if self.doc.mask_edit else '')); self.editor_title.setToolTip('Active texture: '+(self.mod_browser.target.name if self.mod_browser.target else 'Untitled'))
 
     def confirm_replace(self):
-        return QMessageBox.question(self, 'Replace texture', 'Replace current texture/project? Export or save any work you want to keep first.') == QMessageBox.StandardButton.Yes
+        return QMessageBox.question(self, 'Replace texture', 'Replace current texture and 3D workspace? Save any work you want to keep first.') == QMessageBox.StandardButton.Yes
 
     def new(self):
         dialog = QDialog(self); dialog.setWindowTitle('New texture'); form = QFormLayout(dialog); w = QSpinBox(); h = QSpinBox()

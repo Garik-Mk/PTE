@@ -1,26 +1,24 @@
-# Procedural Texture Editor v0.5.1
+# Procedural Texture Editor v0.7.2 — Quarter-turn seams
 
-## New in v0.5
-- Layer system with active layer selection.
-- Raster, solid color, and procedural noise layers.
-- Layer opacity, visibility, locking, and blend modes.
-- Duplicate, delete, reorder, merge-down, and rasterize.
-- Project save/load in `.pte` format (ZIP + JSON + PNG layers).
-- Existing Wahacraft mod-browser workflow remains available.
+Start with `run.bat` (Windows). This release reorganizes the v0.7 interface; existing PTE and PTSCENE formats, Java scanner, procedural layers, masks, and PNG export remain compatible.
 
-## Notes
-- Noise layers keep their parameters in the project file and remain editable at the data level.
-- The current UI does not yet include a full mask-painting workflow, although project format and document model already reserve space for masks.
-- When drawing on a procedural or solid layer, it is rasterized automatically.
+## Workspace
+- Left: texture library. Open a mod, search, filter existing/missing resources. Double-click or Open in new scene replaces the current workspace after confirmation. Use in scene adds a neighbor or assigns a face without resetting the scene. Right-click a resource for the same commands. Refresh and scan diagnostics are in the `⋯` menu.
+- Central: split 3D scene and 2D face editor; resize via splitter. Switch between Split (Ctrl+1), 2D (Ctrl+2), and 3D (Ctrl+3). The side docks can be hidden/restored via View.
+- 3D: click a face, use `+ Block` to place a neighbor; `Texture` changes the selected face. `Scene` contains removal, camera reset and Minecraft JAR selection. Right-click without dragging opens a contextual menu; right-drag orbits; wheel zooms; Shift+click samples color. Added blocks become selected. Reference textures remain read-only until copied independently.
+- 2D: icon rail with Pencil (B), Eraser (E), Fill (G), Eyedropper (I), Line (L), Rectangle (R), Ellipse (O). Hover to read tool names; color, alpha and brush size are above the canvas, zoom/grid/seamless controls below.
+- Right: Layers, Colors, Tile tabs. Use `+ Layer` to create raster, solid, or noise layers. Layer actions and right-click menu contain duplication, movement, merge, rasterization and deletion. Mask actions are grouped; edit-noise and paint-mask controls appear when relevant.
+- Top: save active texture to mod (Ctrl+S), or use Save… for .ptscene, .pte, or PNG. File menu also contains these operations.
 
-## Run
-Use `run.bat`, or:
+## Limits
+Ordinary cube geometry only; no JSON model/UV import, direct 3D painting, scene-wide undo, game lighting or transparency sorting. In 3D reference selection, the 2D editor stays on the last editable texture. Save the full scene before opening another workspace. Vanilla assets are read from a local Minecraft JAR, never bundled or modified.
+
+## Verification
+37 core tests pass. Python syntax checked. Two optional GUI smoke tests require PySide6; skipped in the build environment because PySide6 is unavailable. To run all tests on your PC after installing dependencies:
 
 ```powershell
-py -3 -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt
-.venv\Scripts\python.exe main.py
+.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-## v0.5.1: Java-only resource discovery
-Texture candidates come exclusively from Java registration and datagen code. The scanner resolves the Wahacraft cubeBlock helper and literal modLoc paths, skips registerSimpleBlockItem aliases, and checks the expected PNG paths in main and generated resources. Registration-only guesses are marked INFERRED. JSON models, blockstates, language files and unrelated PNGs are not indexed. Mod ID is obtained from Java, gradle.properties, or a conventional registry package as a fallback. This is a static pattern-based scanner, not a Java interpreter; arbitrary custom helpers and dynamic expressions may require further support.
+## v0.7.2 — quarter-turn seams
+In the **Tile** tab, enable **Random 90° rotations** to preview a stable mixed orientation grid. Enable **Match edges for 90° rotations** to link corresponding edge pixels during painting (also masks) and non-destructively equalize the outermost RGBA pixel ring of the composite, including procedural layers. All four edge profiles and their reversals match. The interior is untouched; the transition from the edge ring to the interior may still require manual artistic adjustment. Works on square textures only. The setting is undoable and saved per texture in `.pte` and `.ptscene`; PNG exports include the adjusted composite. It does not change mod Java or blockstate files, and rotations in the Tile tab are a preview rather than 3D model rotation.

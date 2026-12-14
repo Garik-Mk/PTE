@@ -5,6 +5,7 @@ from pathlib import Path
 import io, json, zipfile
 import numpy as np
 from .noise import render as render_noise
+from .rotation import linked_edge_pixels, compatible_edges
 
 BLEND_MODES = ('Normal', 'Multiply', 'Screen', 'Overlay', 'Add', 'Subtract')
 
@@ -56,10 +57,12 @@ class Document:
         self.active = 0
         self.undo_stack, self.redo_stack = [], []
         self.before = None
+        self.mask_edit = False
+        self.rotation_safe = False
 
     @property
     def image(self):
-        return self.layers[self.active].image
+        return self.layer.mask if self.mask_edit and self.layer.mask is not None else self.layer.image
 
     @property
     def layer(self):
@@ -86,11 +89,12 @@ class Document:
                 'params': dict(layer.params),
                 'mask': mask_bytes,
             })
-        return {'width': self.width, 'height': self.height, 'active': self.active, 'layers': layers}
+        return {'width': self.width, 'height': self.height, 'active': self.active, 'rotation_safe': self.rotation_safe, 'layers': layers}
 
     @classmethod
     def deserialize(cls, data):
         doc = cls(data['width'], data['height'])
+        doc.rotation_safe = bool(data.get('rotation_safe', False)) and doc.width == doc.height
         doc.layers = []
         for ld in data['layers']:
             im = Image.open(io.BytesIO(ld['image'])).convert('RGBA')
@@ -111,6 +115,7 @@ class Document:
             'width': self.width,
             'height': self.height,
             'active': self.active,
+            'rotation_safe': self.rotation_safe,
             'layers': []
         }
         with zipfile.ZipFile(path, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
@@ -145,6 +150,7 @@ class Document:
         with zipfile.ZipFile(path, 'r') as zf:
             meta = json.loads(zf.read('project.json').decode('utf-8'))
             doc = cls(meta['width'], meta['height'])
+            doc.rotation_safe = bool(meta.get('rotation_safe', False)) and doc.width == doc.height
             doc.layers = []
             for layer_meta in meta['layers']:
                 im = Image.open(io.BytesIO(zf.read(layer_meta['image']))).convert('RGBA')
@@ -167,6 +173,8 @@ class Document:
         doc = Document.deserialize(snap)
         self.width, self.height = doc.width, doc.height
         self.layers, self.active = doc.layers, doc.active
+        self.rotation_safe = doc.rotation_safe
+        self.mask_edit = False
 
     def begin(self):
         self.before = self.snapshot()
@@ -176,6 +184,7 @@ class Document:
             after = self.snapshot()
             changed = (
                 self.before['active'] != after['active'] or
+                self.before.get('rotation_safe',False) != after.get('rotation_safe',False) or
                 len(self.before['layers']) != len(after['layers']) or
                 any(
                     b['name'] != a['name'] or b['visible'] != a['visible'] or b['locked'] != a['locked'] or
@@ -207,22 +216,26 @@ class Document:
     def _ensure_editable(self):
         if self.layer.locked:
             raise ValueError('Layer is locked')
+        if self.mask_edit and self.layer.mask is not None: return
         if self.layer.kind != 'raster':
             self.rasterize_active()
 
     def add_layer(self, name=None):
         name = name or f'Layer {len(self.layers)+1}'
+        self.mask_edit = False
         idx = self.active + 1
         self.layers.insert(idx, Layer(name, _blank(self.width, self.height)))
         self.active = idx
 
     def add_solid_layer(self, color, name='Solid color'):
+        self.mask_edit = False
         idx = self.active + 1
         layer = Layer(name, Image.new('RGBA', (self.width, self.height), tuple(color)), kind='solid', params={'color': list(color)})
         self.layers.insert(idx, layer)
         self.active = idx
 
     def add_noise_layer(self, params, name='Noise'):
+        self.mask_edit = False
         idx = self.active + 1
         layer = Layer(name, _blank(self.width, self.height), kind='noise', params=dict(params))
         layer.refresh_from_params(self.width, self.height)
@@ -236,6 +249,7 @@ class Document:
         self.active += 1
 
     def remove_active(self):
+        self.mask_edit = False
         if len(self.layers) == 1:
             self.layers[0] = Layer('Layer 1', _blank(self.width, self.height))
             self.active = 0
@@ -250,6 +264,7 @@ class Document:
             self.active = j
 
     def merge_down(self):
+        self.mask_edit = False
         if self.active <= 0:
             return
         lower = self.layers[self.active - 1]
@@ -258,15 +273,17 @@ class Document:
         lower.image = merged
         lower.kind = 'raster'
         lower.params = {}
+        lower.opacity = 255
+        lower.mask = None
+        lower.blend_mode = 'Normal'
         self.layers.pop(self.active)
         self.active -= 1
 
     def rasterize_active(self):
         layer = self.layer
-        layer.image = self._layer_to_image(layer)
+        layer.image = layer.image.copy()
         layer.kind = 'raster'
         layer.params = {}
-        layer.mask = None
 
     def set_layer_opacity(self, value):
         self.layer.opacity = max(0, min(255, int(value)))
@@ -285,17 +302,21 @@ class Document:
 
     def clear_active(self):
         self._ensure_editable()
-        self.image.paste((0, 0, 0, 0), (0, 0, self.width, self.height))
+        self.image.paste(0 if self.mask_edit and self.layer.mask is not None else (0, 0, 0, 0), (0, 0, self.width, self.height))
 
     def dab(self, x, y, color, size=1, wrap=True):
         self._ensure_editable()
-        for dy in range(-(size // 2), size - size // 2):
-            for dx in range(-(size // 2), size - size // 2):
-                a, b = x + dx, y + dy
-                if wrap:
-                    a, b = a % self.width, b % self.height
-                if 0 <= a < self.width and 0 <= b < self.height:
-                    self.image.putpixel((a, b), color)
+        if self.image.mode == "L" and not isinstance(color,int): color = round(sum(color[:3])/3) if color[3] else 0
+        for p in self.footprint(x, y, size, wrap):
+            self.image.putpixel(p, color)
+
+    def set_rotation_safe(self, enabled):
+        if enabled and self.width != self.height:
+            raise ValueError('Quarter-turn matching requires a square texture')
+        self.rotation_safe = bool(enabled)
+
+    def linked_pixels(self, x, y):
+        return linked_edge_pixels(x,y,self.width) if self.rotation_safe else {(x,y)}
 
     def line(self, x0, y0, x1, y1, color, size=1, wrap=True):
         self._ensure_editable()
@@ -316,28 +337,37 @@ class Document:
                 y0 += sy
 
     def footprint(self, x, y, size=1, wrap=True):
-        return {
+        points = {
             (a % self.width, b % self.height) if wrap else (a, b)
             for a in range(x - size // 2, x + size - size // 2)
             for b in range(y - size // 2, y + size - size // 2)
             if wrap or (0 <= a < self.width and 0 <= b < self.height)
         }
+        if self.rotation_safe:
+            return {p for a,b in points for p in self.linked_pixels(a,b)}
+        return points
 
     def fill(self, x, y, color, wrap=True):
         self._ensure_editable()
+        if self.image.mode == "L" and not isinstance(color,int): color = round(sum(color[:3])/3) if color[3] else 0
         target = self.image.getpixel((x, y))
         if target == color:
             return
         queue = [(x, y)]
+        edges = set()
         self.image.putpixel((x, y), color)
         while queue:
             a, b = queue.pop()
+            if self.rotation_safe and min(a,b,self.width-1-a,self.height-1-b)==0:
+                edges.update(self.linked_pixels(a,b))
             for u, v in ((a - 1, b), (a + 1, b), (a, b - 1), (a, b + 1)):
                 if wrap:
                     u, v = u % self.width, v % self.height
                 if 0 <= u < self.width and 0 <= v < self.height and self.image.getpixel((u, v)) == target:
                     self.image.putpixel((u, v), color)
                     queue.append((u, v))
+        for p in edges:
+            self.image.putpixel(p,color)
 
     def shape(self, kind, a, b, color, size=1, wrap=True):
         self._ensure_editable()
@@ -360,8 +390,6 @@ class Document:
                     self.dab(x + x0, y + y0, color, size, wrap)
 
     def _layer_to_image(self, layer: Layer) -> Image.Image:
-        if layer.kind in ('solid', 'noise'):
-            layer.refresh_from_params(self.width, self.height)
         im = layer.image.copy()
         if layer.opacity < 255:
             r, g, b, a = im.split()
@@ -393,7 +421,8 @@ class Document:
         else:
             blend_rgb = t_rgb
         out_a = t_a + b_a * (1 - t_a)
-        comp_rgb = ((1 - t_a) * b_rgb) + (t_a * blend_rgb)
+        premul = (1-t_a)*b_a*b_rgb + t_a*(1-b_a)*t_rgb + t_a*b_a*blend_rgb
+        comp_rgb = np.divide(premul,out_a,out=np.zeros_like(premul),where=out_a>0)
         out = np.concatenate([comp_rgb, out_a], axis=2)
         return Image.fromarray(np.clip(np.rint(out * 255), 0, 255).astype(np.uint8), 'RGBA')
 
@@ -402,7 +431,7 @@ class Document:
         for layer in self.layers:
             if layer.visible:
                 out = self._composite_two(out, self._layer_to_image(layer), layer.blend_mode)
-        return out
+        return compatible_edges(out) if self.rotation_safe else out
 
     def export(self, path):
         self.composite().save(path, 'PNG')
