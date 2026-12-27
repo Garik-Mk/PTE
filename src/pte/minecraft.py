@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
+from .block_models import CubeModels
 
 ID = re.compile(r'[a-z0-9_.-]+')
 RESOURCE = re.compile(r'[a-z0-9_./-]+')
@@ -22,10 +23,10 @@ class ModProject:
         selected = Path(root).resolve()
         self.root = next((p for p in (selected,*selected.parents) if (p/'src/main/java').is_dir()), selected)
         self.roots = [self.root/'src/main/resources', self.root/'src/generated/resources']
-        self.entries = {}; self.warnings = []; self.diagnostics = []
+        self.entries = {}; self.block_models = {}; self.warnings = []; self.diagnostics = []
 
     def scan(self):
-        self.entries.clear(); self.warnings.clear(); self.diagnostics.clear()
+        self.entries.clear(); self.block_models.clear(); self.warnings.clear(); self.diagnostics.clear()
         files = {}
         for p in sorted((self.root/'src/main/java').rglob('*.java')):
             try: files[p] = clean(p.read_text(encoding='utf-8-sig'))
@@ -65,13 +66,29 @@ class ModProject:
                     else: self.warnings.append(f'{p.name}: unresolved block {m[1]}.{m[2]}')
             for m in re.finditer(r'\bmodLoc\s*\(\s*"((?:block|item)/[a-z0-9_./-]+)"\s*\)',c):
                 self.add(ns,m[1],source)
+        # Resolve the registered blocks against real generated/authored JSON.
+        # Do not invent a <block>.png when its six faces reference other files.
+        resolver = CubeModels(self.root, self.roots)
+        for name, _ in sorted(set(blocks.values())):
+            try:
+                model = resolver.block(ns, name)
+                if model is None:
+                    continue
+                if any(texture_ns != ns for texture_ns, _ in model.faces.values()):
+                    raise ValueError('External texture namespaces are not supported by block import')
+                self.block_models[model.id] = model
+                for texture_ns, texture_path in set(model.faces.values()):
+                    self.add(texture_ns, texture_path, model.source)
+            except (ValueError, OSError, UnicodeError) as ex:
+                self.warnings.append(f'{ns}:{name}: {ex}')
+        self.diagnostics.append(f'Importable cube models: {len(self.block_models)}')
         # Registration-only candidates remain explicitly inferred, not confirmed model references.
         for key,(name,source) in blocks.items():
-            if key not in used and (ns,'block/'+name) not in self.entries: self.add(ns,'block/'+name,source,inferred=True)
+            if key not in used and f'{ns}:{name}' not in self.block_models and (ns,'block/'+name) not in self.entries: self.add(ns,'block/'+name,source,inferred=True)
         for key,(name,source) in items.items():
             if (ns,'item/'+name) not in self.entries: self.add(ns,'item/'+name,source,inferred=True)
         self.diagnostics.append(f'Block registrations: {len(blocks)} | item registrations: {len(items)} | datagen providers: {len(providers)} | helper-resolved blocks: {len(used)}')
-        # Filesystem is consulted only for paths discovered in Java.
+        # Resolve texture paths discovered from Java or registered cube models.
         for e in self.entries.values():
             for root in self.roots:
                 path=root/'assets'/e.namespace/'textures'/f'{e.name}.png'

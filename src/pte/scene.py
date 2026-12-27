@@ -25,12 +25,22 @@ class Scene:
     def __init__(self, material):
         self.blocks={(0,0,0):dict.fromkeys(FACES,material)}
         self.selected=(0,0,0); self.face='south'
+    @classmethod
+    def from_faces(cls, faces):
+        if set(faces) != set(FACES): raise ValueError('Expected six cube faces')
+        scene = cls(faces['north'])
+        scene.blocks[(0,0,0)] = dict(faces)
+        scene.face = 'north'
+        return scene
     def material(self): return self.blocks[self.selected][self.face]
     def adjacent(self): return add(self.selected,FACES[self.face][0])
     def place(self, material):
+        return self.place_faces(dict.fromkeys(FACES, material))
+    def place_faces(self, faces):
+        if set(faces) != set(FACES): raise ValueError('Expected six cube faces')
         pos=self.adjacent()
         if pos in self.blocks: raise ValueError('That grid cell is occupied')
-        self.blocks[pos]=dict.fromkeys(FACES,material)
+        self.blocks[pos]=dict(faces)
         return pos
     def assign(self, material, all_faces=False):
         if all_faces: self.blocks[self.selected]=dict.fromkeys(FACES,material)

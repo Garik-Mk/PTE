@@ -292,7 +292,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.doc = Document(); self.color = QColor('#ad6244'); self.current_project_file = None
-        self.resize(1440, 850); self.setWindowTitle('Procedural Texture Editor — v0.7.2')
+        self.resize(1440, 850); self.setWindowTitle('Procedural Texture Editor — v0.7.3')
         root=QWidget(); self.setCentralWidget(root); layout=QVBoxLayout(root); layout.setContentsMargins(8,6,8,6)
         layout.setSpacing(6)
         top=QHBoxLayout(); layout.addLayout(top)
@@ -352,7 +352,7 @@ class MainWindow(QMainWindow):
         self.action(file,'Open texture project…','Ctrl+Alt+O',self.open_project); self.action(file,'Save texture project','Ctrl+Alt+S',self.save_project); self.action(file,'Save texture project as…',None,self.save_project_as); file.addSeparator()
         self.action(file,'Import PNG','Ctrl+O',self.load); self.action(file,'Export PNG','Ctrl+Shift+S',self.save); self.action(file,'Save texture to mod','Ctrl+S',self.mod_browser.save)
         self.action(edit,'Undo','Ctrl+Z',self.undo); self.action(edit,'Redo','Ctrl+Y',self.redo); self.action(edit,'Clear active layer',None,self.clear); self.action(edit,'Generate noise…',None,self.noise)
-        for title,fn in [('Add empty block',self.scene_panel.add_blank),('Add linked block',self.scene_panel.add_copy),('Add mod texture…',lambda:self.scene_panel.choose_mod(False)),('Import vanilla texture…',self.scene_panel.vanilla),('Import reference PNG…',self.scene_panel.png),('Remove selected block',self.scene_panel.remove),('Reset camera',self.scene_panel.reset_camera)]: self.action(scene,title,None,fn)
+        for title,fn in [('Add empty block',self.scene_panel.add_blank),('Add linked block',self.scene_panel.add_copy),('Add mod block…',self.scene_panel.choose_block),('Add mod texture…',lambda:self.scene_panel.choose_mod(False)),('Import vanilla texture…',self.scene_panel.vanilla),('Import reference PNG…',self.scene_panel.png),('Remove selected block',self.scene_panel.remove),('Reset camera',self.scene_panel.reset_camera)]: self.action(scene,title,None,fn)
         view.addAction(self.mod_browser.toggleViewAction()); view.addAction(self.inspector.toggleViewAction())
         for mode,shortcut in [('Split','Ctrl+1'),('2D','Ctrl+2'),('3D','Ctrl+3')]: self.action(view,mode+' workspace',shortcut,lambda m=mode:self.set_workspace_mode(m))
         self.canvas.resize_canvas(); self.refresh()

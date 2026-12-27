@@ -1,6 +1,6 @@
 # Procedural Texture Editor (PTE)
 
-![Version](https://img.shields.io/badge/version-0.7.2-blue)
+![Version](https://img.shields.io/badge/version-0.7.3-blue)
 ![Python](https://img.shields.io/badge/Python-3-blue)
 ![PySide6](https://img.shields.io/badge/GUI-PySide6-green)
 ![Status](https://img.shields.io/badge/status-in%20development-orange)
@@ -96,6 +96,7 @@ PTE provides tools specifically designed for Minecraft mod development.
 
 - Java source-code-based resource discovery.
 - NeoForge registration and datagen analysis.
+- Import registered full-cube block models from authored or generated Minecraft JSON, with inherited texture mappings.
 - Detection of existing and missing textures.
 - Direct texture export to mod resource directories.
 - Vanilla texture browsing.
@@ -104,6 +105,16 @@ PTE provides tools specifically designed for Minecraft mod development.
 - External PNG texture import.
 
 Vanilla Minecraft assets are loaded locally and are neither bundled with the editor nor modified.
+
+#### Editing a complete block
+
+1. Open your mod project in the Texture Library. If its JSON files are generated, run the mod's `runData` task first.
+2. Choose **Block models** in the library filter. Double-click a block or use **Open in new scene**.
+3. Click a face in 3D (or select it with the Face dropdown) to edit its texture in 2D.
+4. Save each edited texture with **Save texture** / Ctrl+S. Save a `.ptscene` to preserve the editable multi-face workspace.
+5. To add another modeled block without replacing the workspace, use **Use in scene → Add adjacent block** or **+ Block → From mod block…**.
+
+Faces and blocks that reference the same PNG share one editable document. Distinct PNG references remain independent. Missing textures can be drawn and saved to their discovered mod paths. Original texture-only library modes remain available.
 
 ## Installation
 
@@ -248,7 +259,7 @@ PTSCENE projects additionally preserve block positions, face assignments, shared
 - [x] Independent block face textures
 - [x] Rotation-compatible seamless textures
 - [ ] Material preset library
-- [ ] Minecraft JSON model importing
+- [x] Full-cube Minecraft JSON model importing
 - [ ] Non-cubic block geometry
 - [ ] UV mapping and editing
 - [ ] Direct 3D texture painting
@@ -272,7 +283,7 @@ GUI smoke tests require PySide6.
 
 PTE is currently under active development.
 
-The 3D renderer supports standard cubic geometry. Minecraft JSON models, custom UV mappings, direct surface painting, game-accurate lighting, and advanced transparency sorting are not yet implemented.
+The 3D renderer supports standard cubic geometry. The model importer follows local JSON parents and texture aliases, with built-in support for the common vanilla cube, cube_all, cube_column, cube_bottom_top, cube_top, orientable and orientable_with_bottom templates. It also supports a single explicit full cube with six standard UV faces. It shows one unrotated blockstate variant (preferring north/default); multipart, rotated-only models, custom geometry/UVs and references to textures outside the mod namespace are not imported. Unsupported models are reported in Scan details. Direct surface painting, game-accurate lighting, and advanced transparency sorting are not yet implemented.
 
 Minecraft resource discovery is primarily designed around NeoForge-style Java registrations and datagen conventions.
 

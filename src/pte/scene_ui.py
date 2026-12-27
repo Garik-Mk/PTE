@@ -58,7 +58,7 @@ class ScenePanel(QWidget):
         layout=QVBoxLayout(self); layout.setContentsMargins(0,0,0,0)
         self.title=QLabel('3D · Scene'); layout.addWidget(self.title)
         row=QHBoxLayout(); layout.addLayout(row); row.setSpacing(5)
-        self.add_ops=[('Empty block',self.add_blank),('Linked copy of selected texture',self.add_copy),None,('From mod…',lambda:self.choose_mod(False)),('From Minecraft…',lambda:self.vanilla(False)),('From PNG…',lambda:self.png(False))]
+        self.add_ops=[('Empty block',self.add_blank),('Linked copy of selected texture',self.add_copy),None,('From mod block…',self.choose_block),('From mod texture…',lambda:self.choose_mod(False)),('From Minecraft…',lambda:self.vanilla(False)),('From PNG…',lambda:self.png(False))]
         self.face_ops=[('Make independent copy',self.new_face),('Use on all six faces',self.all_faces),None,('Use mod texture…',lambda:self.choose_mod(True)),('Use Minecraft texture…',lambda:self.vanilla(True)),('Use PNG…',lambda:self.png(True)),None,('Extract colors to palette',self.colors)]
         row.addWidget(menu_button(self,'+ Block',self.add_ops,'Place a block beside the selected face'))
         row.addWidget(menu_button(self,'Texture',self.face_ops,'Change texture assignment of the selected face'))
@@ -136,18 +136,62 @@ class ScenePanel(QWidget):
             items.setCurrentRow(0)
         search.textChanged.connect(populate); populate(); buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel); layout.addWidget(buttons); buttons.accepted.connect(dlg.accept); buttons.rejected.connect(dlg.reject); items.itemDoubleClicked.connect(lambda _:dlg.accept()); dlg.resize(480,500)
         if dlg.exec() and items.currentItem(): self.mod_entry(items.currentItem().data(Qt.ItemDataRole.UserRole),assign)
+    def material_for_entry(self, e, existing):
+        key = e.path.resolve()
+        if key not in existing:
+            if e.path.is_file():
+                with Image.open(e.path) as im:
+                    existing[key] = self.image_material(im, e.namespace+':'+e.name, target=e)
+            else:
+                existing[key] = Material(Document(self.win.doc.width,self.win.doc.height),e.namespace+':'+e.name,e)
+        return existing[key]
+
+    def scene_materials(self):
+        return {m.target.path.resolve(): m
+                for faces in self.scene.blocks.values() for m in faces.values() if m.target}
+
     def mod_entry(self,e,assign=None):
         if assign is None: assign=self.placement()
         if assign is None: return
         try:
-            if e.path.is_file():
-                with Image.open(e.path) as im: m=self.image_material(im,e.namespace+':'+e.name,target=e)
-            else: m=Material(Document(self.win.doc.width,self.win.doc.height),e.namespace+':'+e.name,e)
-            for faces in self.scene.blocks.values():
-                for old in faces.values():
-                    if old.target and old.target.path==e.path: m=old; break
-            self.insert(m,assign)
+            self.insert(self.material_for_entry(e, self.scene_materials()), assign)
         except Exception as ex: QMessageBox.warning(self,'Scene',str(ex))
+
+    def block_entry(self, model, replace=False):
+        """Open a real cube or place it adjacent using shared model textures."""
+        try:
+            project = self.win.mod_browser.project
+            if not project:
+                raise ValueError('Open the mod project first')
+            if not replace and self.scene.adjacent() in self.scene.blocks:
+                raise ValueError('That grid cell is occupied')
+            existing = {} if replace else self.scene_materials()
+            faces = {face: self.material_for_entry(project.entries[key], existing)
+                     for face, key in model.faces.items()}
+            if replace:
+                self.scene = Scene.from_faces(faces)
+                self.win.current_project_file = None
+                # Make the canonical north/front face visible initially.
+                self.reset_camera()
+                self.view.yaw = math.pi - .65
+                self.select((0,0,0), 'north')
+                self.win.set_workspace_mode('Split')
+            else:
+                self.select(self.scene.place_faces(faces), 'north')
+            self.win.statusBar().showMessage(f'Loaded {model.id} · {len(set(model.faces.values()))} textures',5000)
+        except Exception as ex:
+            QMessageBox.warning(self, 'Block model', str(ex))
+
+    def choose_block(self):
+        project = self.win.mod_browser.project
+        models = project.block_models if project else {}
+        if not models:
+            QMessageBox.information(self,'Block models','No supported cube models found. Open a mod with generated block models (runData).')
+            return
+        name, ok = QInputDialog.getItem(self,'Add block','Block model',sorted(models),0,False)
+        if ok:
+            self.block_entry(models[name])
+
     def png(self,assign=None):
         path,_=QFileDialog.getOpenFileName(self,'Open texture','','PNG (*.png)')
         if not path: return
